@@ -1,0 +1,81 @@
+{
+  "schemaVersion": 1,
+  "id": "auxxed.qbittorrent",
+  "name": "qBittorrent",
+  "version": "1.0.0",
+  "author": "Auxxed",
+  "license": "MIT",
+  "description": "qBittorrent in the bar through its Web UI on 127.0.0.1: the download speed beside a glyph, and a panel with the speeds and limits, the listening port beside the VPN's forwarded one, the network it is bound to, and every torrent with progress, ETA, stop and start. It can keep the port on the Proton VPN plugin's forwarded port and tells you when downloads finish.",
+  "kinds": [
+    "service",
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "qBittorrent",
+    "description": "Torrents and their speed. Left click opens the panel, right click brings up qBittorrent.",
+    "category": "Network",
+    "aliases": [
+      "torrent",
+      "torrents",
+      "qbittorrent",
+      "bittorrent",
+      "downloads"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "showSpeed": true,
+      "notify": true,
+      "followVpn": true,
+      "webuiPort": 8080,
+      "filter": "active"
+    },
+    "schema": [
+      {
+        "key": "showSpeed",
+        "type": "boolean",
+        "label": "Speed in the bar",
+        "description": "The download speed beside the glyph while something downloads.",
+        "defaultValue": true
+      },
+      {
+        "key": "notify",
+        "type": "boolean",
+        "label": "Tell me when downloads finish",
+        "description": "A notification for each finished torrent.",
+        "defaultValue": true
+      },
+      {
+        "key": "followVpn",
+        "type": "boolean",
+        "label": "Follow the VPN's port",
+        "description": "Keep qBittorrent's listening port on the port the Proton VPN plugin forwards, and reannounce when it moves.",
+        "defaultValue": true
+      },
+      {
+        "key": "webuiPort",
+        "type": "number",
+        "label": "Web UI port",
+        "description": "The port qBittorrent's Web UI listens on at 127.0.0.1.",
+        "defaultValue": 8080
+      },
+      {
+        "key": "filter",
+        "type": "enum",
+        "label": "Torrent list",
+        "options": [
+          "active",
+          "downloading",
+          "seeding",
+          "all"
+        ],
+        "description": "Which torrents the panel lists.",
+        "defaultValue": "active"
+      }
+    ]
+  }
+}

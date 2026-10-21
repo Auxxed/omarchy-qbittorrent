@@ -1,0 +1,283 @@
+import QtQuick
+import Quickshell.Io
+import "Torrent.js" as T
+
+// One per shell, shared by the bar widget on every monitor. It reads
+// qBittorrent's Web UI through the bridge, runs one action at a time, keeps
+// the listening port on the VPN's forwarded port and spots finished
+// downloads.
+//
+// Polled every 1.5 s while a panel is open, every 3 s while something
+// downloads, every 10 s otherwise and every 15 s while qBittorrent is away.
+Item {
+  id: root
+
+  property var shell: null
+  property var manifest: null
+
+  // The bar widget that answers IPC, sends notifications and hands over
+  // the two settings below.
+  property var owner: null
+  property int webuiPort: 8080
+  property bool followVpn: true
+
+  readonly property string bridgePath: {
+    var url = String(Qt.resolvedUrl("bridge/qbt.py"))
+    return url.indexOf("file://") === 0 ? url.slice(7) : url
+  }
+
+  // ---------------------------------------------------------------- state
+
+  property bool ready: false
+  property var report: T.cleanReport(null)
+  property bool watching: false
+
+  property bool busy: false
+  property string action: ""
+  property string actionTarget: ""
+  property string lastError: ""
+  property string notice: ""
+
+  // The Proton VPN plugin's forwarded port; 0 while there is none, or no
+  // such plugin.
+  property int vpnPort: 0
+  property int lastSyncPort: 0
+  property double lastSyncAt: 0
+  property bool autoSync: false
+
+  // Finished torrents already announced (hashes, oldest first).
+  property var knownDone: []
+  property bool primed: false
+
+  signal completed(var names)
+  signal portSynced(int port, bool automatic)
+  signal finished(bool ok, string what, string message)
+
+  readonly property int maxReport: 1024 * 1024
+
+  function parse(text) {
+    var trimmed = String(text || "").replace(/^\s+|\s+$/g, "")
+    if (trimmed === "" || trimmed.length > maxReport) return null
+    try {
+      var msg = JSON.parse(trimmed)
+      return msg && typeof msg === "object" && !(msg instanceof Array) ? msg : null
+    } catch (e) {
+      return null
+    }
+  }
+
+  function bridge(args) {
+    var port = webuiPort >= 1 && webuiPort <= 65535 ? webuiPort : 8080
+    return ["/usr/bin/python3", "-I", "-S", root.bridgePath, "--webui-port", String(port)].concat(args)
+  }
+
+  // ---------------------------------------------------------------- status
+
+  property string statusBuf: ""
+  property bool statusOver: false
+  property bool statusAgain: false
+
+  function refresh() {
+    if (statusProc.running) {
+      statusAgain = true
+      return
+    }
+    statusBuf = ""
+    statusOver = false
+    statusProc.command = bridge(["status"])
+    statusProc.running = true
+  }
+
+  function applyReport(msg) {
+    var r = T.cleanReport(msg)
+    if (r.reachable) {
+      var seen = T.newlyDone(knownDone, r.done, primed)
+      knownDone = seen.known
+      primed = true
+      if (seen.fresh.length > 0) {
+        var names = []
+        for (var i = 0; i < seen.fresh.length; i++) names.push(seen.fresh[i].name)
+        completed(names)
+      }
+    }
+    report = r
+    ready = true
+    maybeSyncPort()
+  }
+
+  Process {
+    id: statusProc
+    stdout: SplitParser {
+      splitMarker: ""
+      onRead: function(chunk) {
+        if (root.statusOver) return
+        if (root.statusBuf.length + chunk.length > root.maxReport) {
+          root.statusOver = true
+          root.statusBuf = ""
+          statusProc.signal(15)
+          return
+        }
+        root.statusBuf += chunk
+      }
+    }
+    onExited: function(exitCode) {
+      var msg = root.statusOver ? null : root.parse(root.statusBuf)
+      root.statusBuf = ""
+      root.applyReport(msg)
+      if (root.statusAgain) {
+        root.statusAgain = false
+        root.refresh()
+      }
+    }
+  }
+
+  // --------------------------------------------------------------- actions
+
+  property string actionBuf: ""
+
+  function start(kind, args, target) {
+    if (busy) return false
+    busy = true
+    action = kind
+    actionTarget = target || ""
+    lastError = ""
+    notice = ""
+    actionBuf = ""
+    actionProc.command = bridge(args)
+    actionProc.running = true
+    return true
+  }
+
+  function startTorrent(hash) {
+    return T.HASH_RE.test(String(hash)) ? start("start", ["start", String(hash)], String(hash)) : false
+  }
+  function stopTorrent(hash) {
+    return T.HASH_RE.test(String(hash)) ? start("stop", ["stop", String(hash)], String(hash)) : false
+  }
+  function startAll() { return start("start", ["start", "all"], "all") }
+  function stopAll() { return start("stop", ["stop", "all"], "all") }
+  function reannounce() { return start("reannounce", ["reannounce"], "") }
+
+  function setListenPort(port, automatic) {
+    var p = Math.round(Number(port))
+    if (!(p >= 1 && p <= 65535)) return false
+    lastSyncPort = p
+    lastSyncAt = Date.now()
+    autoSync = automatic === true
+    return start("listen-port", ["listen-port", String(p)], "")
+  }
+
+  function matchVpnPort() { return vpnPort > 0 ? setListenPort(vpnPort, false) : false }
+
+  Process {
+    id: actionProc
+    stdout: SplitParser {
+      splitMarker: ""
+      onRead: function(chunk) {
+        if (root.actionBuf.length + chunk.length <= 65536) root.actionBuf += chunk
+      }
+    }
+    onExited: function(exitCode) {
+      var msg = root.parse(root.actionBuf)
+      var kind = root.action
+      root.actionBuf = ""
+      root.busy = false
+      root.action = ""
+      root.actionTarget = ""
+      var ok = !!msg && msg.ok === true
+      var text = msg ? T.plain(ok ? msg.message : msg.error, 300) : "The bridge stopped unexpectedly"
+      if (ok) root.notice = text
+      else root.lastError = text
+      if (ok && kind === "listen-port") root.portSynced(Math.round(Number(msg.port)) || 0, root.autoSync)
+      root.finished(ok, kind, text)
+      root.refresh()
+    }
+  }
+
+  Timer {
+    interval: 5000
+    running: root.notice !== ""
+    onTriggered: root.notice = ""
+  }
+
+  // ------------------------------------------------------------- VPN port
+  //
+  // The Proton VPN plugin keeps the forwarded port's lease and answers
+  // `omarchy-shell vpn port` with it (nothing while there is none). One
+  // plugin cannot read another's service, so it is asked over IPC. Only the
+  // answer comes on stdout; "no such target" and the like go to stderr,
+  // which is never read. (-q would silence the answer too.)
+
+  property string vpnBuf: ""
+
+  function checkVpn() {
+    if (vpnProc.running) return
+    vpnBuf = ""
+    vpnProc.running = true
+  }
+
+  function maybeSyncPort() {
+    var go = T.shouldSyncPort({
+      follow: followVpn,
+      reachable: report.reachable,
+      busy: busy,
+      listenPort: report.prefs.listenPort,
+      vpnPort: vpnPort,
+      lastPort: lastSyncPort,
+      lastAt: lastSyncAt,
+      now: Date.now()
+    })
+    if (go) setListenPort(vpnPort, true)
+  }
+
+  Process {
+    id: vpnProc
+    command: ["/usr/bin/omarchy-shell", "vpn", "port"]
+    stdout: SplitParser {
+      splitMarker: ""
+      onRead: function(chunk) {
+        if (root.vpnBuf.length + chunk.length <= 64) root.vpnBuf += chunk
+        else root.vpnBuf = "x"
+      }
+    }
+    onExited: function(exitCode) {
+      var s = root.vpnBuf.replace(/\s+/g, "")
+      root.vpnBuf = ""
+      var p = /^[1-9][0-9]{0,4}$/.test(s) ? Number(s) : 0
+      root.vpnPort = p <= 65535 ? p : 0
+      root.maybeSyncPort()
+    }
+  }
+
+  Timer {
+    interval: 15000
+    running: root.followVpn || root.watching
+    repeat: true
+    triggeredOnStart: true
+    onTriggered: root.checkVpn()
+  }
+
+  // ---------------------------------------------------------------- timers
+
+  readonly property int pollMs: T.pollInterval({
+    watching: watching,
+    reachable: report.reachable,
+    downloading: report.counts.downloading > 0 || report.transfer.dl > 0
+  })
+
+  Timer {
+    interval: root.pollMs
+    running: true
+    repeat: true
+    onTriggered: root.refresh()
+  }
+
+  onWatchingChanged: if (watching) {
+    refresh()
+    checkVpn()
+  }
+  onWebuiPortChanged: refresh()
+  onFollowVpnChanged: if (followVpn) checkVpn()
+
+  Component.onCompleted: refresh()
+}
