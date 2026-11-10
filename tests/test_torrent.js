@@ -260,6 +260,8 @@ test("tooltip is plain and mentions the VPN port", () => {
   assert.strictEqual(tip, "qBittorrent · 1 downloading · 1 seeding · 1 stopped\nDown 3.2 MB/s · Up 41.0 KB/s\nPort 45406, matches the VPN")
   assert.ok(T.tooltip(T.cleanReport(report()), 52045).endsWith("Port 45406, the VPN forwards 52045"))
   assert.strictEqual(T.tooltip(T.cleanReport({ ok: true, reachable: false, problem: "webui-off" }), 0), "qBittorrent\nqBittorrent's Web UI is off")
+  assert.strictEqual(T.tooltip(T.cleanReport({ ok: true, reachable: false, running: false, problem: "not-running" }), 0),
+    "qBittorrent\nqBittorrent is not running\nRight click starts it")
   assert.ok(!/[<>&]/.test(T.tooltip(T.cleanReport(report({ counts: { total: "<b>" } })), 0)))
 })
 
@@ -322,6 +324,12 @@ test("newlyDone learns quietly first, then announces each torrent once", () => {
 test("pollInterval", () => {
   assert.strictEqual(T.pollInterval({ watching: true, reachable: false }), 1500)
   assert.strictEqual(T.pollInterval({ watching: false, reachable: false }), 15000)
+  assert.strictEqual(T.pollInterval({ watching: false, reachable: false, problem: "webui-off" }), 15000)
+  // Closed is the common case: asked half as often, unless it was just started from the bar.
+  assert.strictEqual(T.pollInterval({ watching: false, reachable: false, problem: "not-running" }), 30000)
+  assert.strictEqual(T.pollInterval({ watching: false, reachable: false, problem: "not-running", expecting: true }), 2000)
+  assert.strictEqual(T.pollInterval({ watching: true, reachable: false, problem: "not-running", expecting: true }), 1500)
+  assert.strictEqual(T.pollInterval({ watching: false, reachable: true, downloading: false, expecting: true }), 10000)
   assert.strictEqual(T.pollInterval({ watching: false, reachable: true, downloading: true }), 3000)
   assert.strictEqual(T.pollInterval({ watching: false, reachable: true, downloading: false }), 10000)
 })

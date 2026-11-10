@@ -8,7 +8,10 @@ import "Torrent.js" as T
 // downloads.
 //
 // Polled every 1.5 s while a panel is open, every 3 s while something
-// downloads, every 10 s otherwise and every 15 s while qBittorrent is away.
+// downloads and every 10 s otherwise. While qBittorrent is closed it is
+// looked for every 30 s (every 2 s for a moment after it was started from
+// the bar; every 15 s when its Web UI is the trouble), and the VPN's port is
+// not asked for at all: there is nothing to keep it on.
 Item {
   id: root
 
@@ -88,8 +91,28 @@ Item {
     statusProc.running = true
   }
 
+  // Set when qBittorrent was just started from the bar, so it is noticed
+  // within a couple of seconds instead of at the next slow look.
+  property bool expecting: false
+
+  function expectStart() {
+    expecting = true
+    expectTimer.restart()
+    refresh()
+  }
+
+  Timer {
+    id: expectTimer
+    interval: 45000
+    onTriggered: root.expecting = false
+  }
+
   function applyReport(msg) {
     var r = T.cleanReport(msg)
+    if (r.reachable) expecting = false
+    // The VPN's port is not asked for while qBittorrent is away, so the last
+    // answer may be hours old by the time it is back: forget it.
+    else vpnPort = 0
     if (r.reachable) {
       var seen = T.newlyDone(knownDone, r.done, primed)
       knownDone = seen.known
@@ -249,9 +272,12 @@ Item {
     }
   }
 
+  // Only while qBittorrent answers: each ask starts omarchy-shell, and a
+  // closed qBittorrent has no port to move. It fires at once when
+  // qBittorrent comes back.
   Timer {
     interval: 15000
-    running: root.followVpn || root.watching
+    running: root.report.reachable && (root.followVpn || root.watching)
     repeat: true
     triggeredOnStart: true
     onTriggered: root.checkVpn()
@@ -262,6 +288,8 @@ Item {
   readonly property int pollMs: T.pollInterval({
     watching: watching,
     reachable: report.reachable,
+    problem: report.problem,
+    expecting: expecting,
     downloading: report.counts.downloading > 0 || report.transfer.dl > 0
   })
 
@@ -274,10 +302,10 @@ Item {
 
   onWatchingChanged: if (watching) {
     refresh()
-    checkVpn()
+    if (report.reachable) checkVpn()
   }
   onWebuiPortChanged: refresh()
-  onFollowVpnChanged: if (followVpn) checkVpn()
+  onFollowVpnChanged: if (followVpn && report.reachable) checkVpn()
 
   Component.onCompleted: refresh()
 }

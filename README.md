@@ -43,7 +43,7 @@ IPC only opens the panel or reads the state; nothing that changes qBittorrent is
 
 ## How it works
 
-`bridge/qbt.py` (Python standard library only) runs once per poll: every 1.5 s while the panel is open, every 3 s while something downloads, every 10 s otherwise and every 15 s while qBittorrent is away. It asks the Web UI for the transfer totals, the preferences and the torrent list over plain HTTP to `127.0.0.1`. Plain HTTP is used for loopback only, and no proxy or redirect is followed. There is no password: the Web UI lets this computer in without one, so nothing secret is stored, sent or put on a command line. Every answer is read against a deadline and a byte cap (1 MiB, or 48 MiB for the torrent list) and checked field by field. Torrent names are shown as plain text with markup and control characters removed.
+`bridge/qbt.py` (Python standard library only) runs once per poll: every 1.5 s while the panel is open, every 3 s while something downloads and every 10 s otherwise. While qBittorrent is closed it is looked for every 30 s (every 2 s for 45 s after you start it from the bar, every 15 s when its Web UI is the trouble). It asks the Web UI for the transfer totals, the preferences and the torrent list over plain HTTP to `127.0.0.1`. Plain HTTP is used for loopback only, and no proxy or redirect is followed. There is no password: the Web UI lets this computer in without one, so nothing secret is stored, sent or put on a command line. Every answer is read against a deadline and a byte cap (1 MiB, or 48 MiB for the torrent list) and checked field by field. Torrent names are shown as plain text with markup and control characters removed.
 
 What the plugin changes in qBittorrent, and only on request or with **Follow the VPN's port** on:
 
@@ -51,7 +51,7 @@ What the plugin changes in qBittorrent, and only on request or with **Follow the
 - reannounce (`torrents/reannounce`)
 - the listening port (`app/setPreferences` with `listen_port` and `random_port: false`)
 
-The VPN's port comes from `omarchy-shell vpn port`, the Proton VPN plugin's IPC, every 15 s.
+The VPN's port comes from `omarchy-shell vpn port`, the Proton VPN plugin's IPC, every 15 s while qBittorrent answers; a closed qBittorrent is not asked about.
 
 ## Settings
 

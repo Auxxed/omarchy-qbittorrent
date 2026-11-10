@@ -108,6 +108,8 @@ Panel {
   // window; with none running it starts.
   function openApp() {
     Quickshell.execDetached(["/usr/bin/uwsm-app", "--", "qbittorrent"])
+    // Starting it: look for it every couple of seconds, not at the next slow poll.
+    if (service && !reachable && typeof service.expectStart === "function") service.expectStart()
     close()
   }
 
@@ -423,7 +425,9 @@ Panel {
                 textFormat: Text.PlainText
                 width: parent.width
                 text: root.statusLine.toUpperCase()
-                color: root.look.alert || (root.ready && !root.reachable) ? root.urgent : root.dim
+                // A closed qBittorrent is not a fault; a Web UI that refuses is.
+                color: root.look.alert || (root.ready && !root.reachable && root.r.problem !== "not-running")
+                  ? root.urgent : root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 font.bold: true

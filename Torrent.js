@@ -374,7 +374,7 @@ function barState(r, showSpeed) {
 }
 
 var PROBLEM_TIPS = {
-  "not-running": "qBittorrent is not running",
+  "not-running": "qBittorrent is not running\nRight click starts it",
   "webui-off": "qBittorrent's Web UI is off",
   "auth": "qBittorrent's Web UI wants a password",
   "rejected": "qBittorrent's Web UI turned the plugin away",
@@ -467,10 +467,16 @@ function newlyDone(known, done, primed) {
   return { fresh: fresh, known: next }
 }
 
+// How long until the next look. A closed qBittorrent is the common case
+// and each look starts a process, so it is asked least often; one that was
+// just started from the bar is looked for every two seconds.
 function pollInterval(s) {
   if (!s) return 10000
   if (s.watching) return 1500
-  if (!s.reachable) return 15000
+  if (!s.reachable) {
+    if (s.expecting) return 2000
+    return s.problem === "not-running" ? 30000 : 15000
+  }
   if (s.downloading) return 3000
   return 10000
 }
