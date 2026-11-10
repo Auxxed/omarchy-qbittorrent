@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "auxxed.qbittorrent",
   "name": "qBittorrent",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Auxxed",
   "license": "MIT",
   "description": "qBittorrent in the bar through its Web UI on 127.0.0.1: the download speed beside a glyph, and a panel with the speeds and limits, the listening port beside the VPN's forwarded one, the network it is bound to, and every torrent with progress, ETA, stop and start. It can keep the port on the Proton VPN plugin's forwarded port and tells you when downloads finish.",
