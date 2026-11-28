@@ -3,6 +3,7 @@ import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Torrent.js" as T
 
@@ -26,10 +27,10 @@ Panel {
     if (service && !service.owner) service.owner = root
   }
 
-  readonly property color fg: bar ? bar.foreground : Color.foreground
+  readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
   readonly property color dim: Qt.darker(fg, 1.45)
   readonly property color faint: Qt.darker(fg, 2.2)
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
   // -------------------------------------------------------------- settings
@@ -73,7 +74,7 @@ Panel {
   readonly property int vpnPort: service ? service.vpnPort : 0
 
   readonly property var look: T.barState(r, showSpeed)
-  readonly property string barText: look.glyph + (look.text !== "" ? " " + look.text : "")
+  readonly property string barText: look.glyph + (look.text !== "" && !(bar && bar.vertical) ? " " + look.text : "")
   readonly property string tooltip: ready ? T.tooltip(r, vpnPort) : "qBittorrent"
   readonly property string statusLine: !ready ? "Starting" : T.statusLine(r)
 
@@ -141,7 +142,7 @@ Panel {
   Timer {
     id: toastTimer
     interval: 2500
-    onTriggered: root.toast = ""
+    onTriggered: if (root) root.toast = ""
   }
 
   // --------------------------------------------------------------- keyboard
@@ -204,21 +205,25 @@ Panel {
       keyboardNav = false
       cursorIndex = -1
       if (panelFlick) panelFlick.contentY = 0
-      Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+      Qt.callLater(function() { if (root && root.opened && keyCatcher) keyCatcher.forceActiveFocus() })
     }
   }
   Component.onCompleted: {
     claim()
     pushSettings()
   }
-  Component.onDestruction: if (service && service.owner === root) service.owner = null
+  Component.onDestruction: {
+    if (!service) return
+    if (opened) service.watching = false
+    if (service.owner === root) service.owner = null
+  }
 
   Connections {
     target: root.service
     ignoreUnknownSignals: true
     // Deferred so a leader leaving during shell teardown never builds a new
     // IpcHandler mid-destruction.
-    function onOwnerChanged() { Qt.callLater(root.claim) }
+    function onOwnerChanged() { Qt.callLater(function() { if (root) root.claim() }) }
     function onCompleted(names) {
       if (!root.leader || !root.notifyDone || !names || names.length === 0) return
       if (names.length === 1) {
@@ -307,6 +312,7 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
+      blocked: portField.field.activeFocus
       onMoveRequested: function(dx, dy) {
         if (dy !== 0) root.moveCursor(dy)
         else if (dx !== 0) root.cycleFilter(dx > 0 ? 1 : -1)
@@ -350,11 +356,11 @@ Panel {
               anchors.left: parent.left
               anchors.verticalCenter: parent.verticalCenter
               text: root.look.glyph
-              color: root.look.alert ? root.urgent : (root.reachable && !root.look.dimmed ? Color.accent : root.fg)
+              color: root.look.alert ? root.urgent : (root.reachable && !root.look.dimmed ? Commons.Color.accent : root.fg)
               opacity: root.reachable ? 1 : 0.45
               font.family: root.fontFamily
               font.pixelSize: Style.font.display + Style.space(4)
-              Behavior on color { ColorAnimation { duration: 180 } }
+              Behavior on color { ColorAnimation { duration: Style.duration(180) } }
             }
 
             ToggleSwitch {
@@ -363,7 +369,7 @@ Panel {
               checked: root.anyRunning
               busy: root.busy && root.service && root.service.actionTarget === "all"
               foreground: root.fg
-              accent: Color.accent
+              accent: Commons.Color.accent
               anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
               onToggled: root.toggleAll()
@@ -749,13 +755,14 @@ Panel {
               }
 
               NumberField {
+                id: portField
                 width: parent.width
                 label: "Web UI port"
                 value: root.webuiPort
                 from: 1
                 to: 65535
                 foreground: root.fg
-                accent: Color.accent
+                accent: Commons.Color.accent
                 fontFamily: root.fontFamily
                 onModified: function(value) { if (value >= 1 && value <= 65535) root.persist({ webuiPort: value }) }
               }
@@ -848,7 +855,7 @@ Panel {
   component OptionToggle: Toggle {
     width: parent ? parent.width : implicitWidth
     foreground: root.fg
-    accent: Color.accent
+    accent: Commons.Color.accent
     fontFamily: root.fontFamily
     titleSize: Style.font.body
   }
@@ -860,7 +867,7 @@ Panel {
     readonly property bool pending: root.busy && !!root.service && !!t
       && (root.service.actionTarget === t.hash || root.service.actionTarget === "all")
     readonly property color tone: !t ? root.dim
-      : (t.kind === "error" ? root.urgent : (t.kind === "downloading" && t.dl > 0 ? Color.accent : root.dim))
+      : (t.kind === "error" ? root.urgent : (t.kind === "downloading" && t.dl > 0 ? Commons.Color.accent : root.dim))
 
     hasCursor: root.keyboardNav && root.cursorIndex === navIndex
     foreground: root.fg
@@ -945,7 +952,7 @@ Panel {
           height: parent.height
           radius: parent.radius
           color: rowItem.tone
-          Behavior on width { NumberAnimation { duration: 400; easing.type: Easing.OutCubic } }
+          Behavior on width { NumberAnimation { duration: Style.duration(260); easing.type: Easing.OutCubic } }
         }
       }
 

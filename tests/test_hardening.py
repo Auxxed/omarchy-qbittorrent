@@ -6,10 +6,14 @@ no invisible characters, loopback-only HTTP, read-only IPC, a valid manifest.
     python3 -I tests/test_hardening.py
 """
 
-import json
-import pathlib
-import re
-import unittest
+import sys
+
+sys.dont_write_bytecode = True
+
+import json  # noqa: E402
+import pathlib  # noqa: E402
+import re  # noqa: E402
+import unittest  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SKIP = {".git", "__pycache__", "node_modules"}
@@ -130,6 +134,14 @@ class Hardening(unittest.TestCase):
             self.assertTrue((ROOT / entry).is_file(), entry)
         panel = (ROOT / "Panel.qml").read_text()
         self.assertIn('moduleName: "' + manifest["id"] + '"', panel)
+
+    def test_no_bare_color_rich_text_or_hardcoded_durations(self):
+        for path in sources(".qml"):
+            text = path.read_text()
+            for bad in ("Text.RichText", "Text.StyledText", "Text.MarkdownText", "Text.AutoText"):
+                self.assertNotIn(bad, text, path.name)
+            self.assertIsNone(re.search(r"(?<![\w.])Color\.[a-z]", text), f"{path.name}: bare Color.x is undefined on Qt 6.12")
+            self.assertIsNone(re.search(r"\bduration:\s*\d+", text), f"{path.name}: use Style.duration()")
 
     def test_no_agent_files_or_dev_junk(self):
         for name in ("AGENTS.md", "CLAUDE.md", ".claude", ".codex", ".agents", ".gemini", "__pycache__"):

@@ -104,7 +104,7 @@ Item {
   Timer {
     id: expectTimer
     interval: 45000
-    onTriggered: root.expecting = false
+    onTriggered: if (root) root.expecting = false
   }
 
   function applyReport(msg) {
@@ -133,7 +133,7 @@ Item {
     stdout: SplitParser {
       splitMarker: ""
       onRead: function(chunk) {
-        if (root.statusOver) return
+        if (!root || root.statusOver) return
         if (root.statusBuf.length + chunk.length > root.maxReport) {
           root.statusOver = true
           root.statusBuf = ""
@@ -144,6 +144,7 @@ Item {
       }
     }
     onExited: function(exitCode) {
+      if (!root) return
       var msg = root.statusOver ? null : root.parse(root.statusBuf)
       root.statusBuf = ""
       root.applyReport(msg)
@@ -197,10 +198,11 @@ Item {
     stdout: SplitParser {
       splitMarker: ""
       onRead: function(chunk) {
-        if (root.actionBuf.length + chunk.length <= 65536) root.actionBuf += chunk
+        if (root && root.actionBuf.length + chunk.length <= 65536) root.actionBuf += chunk
       }
     }
     onExited: function(exitCode) {
+      if (!root) return
       var msg = root.parse(root.actionBuf)
       var kind = root.action
       root.actionBuf = ""
@@ -220,7 +222,7 @@ Item {
   Timer {
     interval: 5000
     running: root.notice !== ""
-    onTriggered: root.notice = ""
+    onTriggered: if (root) root.notice = ""
   }
 
   // ------------------------------------------------------------- VPN port
@@ -259,11 +261,13 @@ Item {
     stdout: SplitParser {
       splitMarker: ""
       onRead: function(chunk) {
+        if (!root) return
         if (root.vpnBuf.length + chunk.length <= 64) root.vpnBuf += chunk
         else root.vpnBuf = "x"
       }
     }
     onExited: function(exitCode) {
+      if (!root) return
       var s = root.vpnBuf.replace(/\s+/g, "")
       root.vpnBuf = ""
       var p = /^[1-9][0-9]{0,4}$/.test(s) ? Number(s) : 0
@@ -276,11 +280,12 @@ Item {
   // closed qBittorrent has no port to move. It fires at once when
   // qBittorrent comes back.
   Timer {
+    id: vpnTimer
     interval: 15000
     running: root.report.reachable && (root.followVpn || root.watching)
     repeat: true
     triggeredOnStart: true
-    onTriggered: root.checkVpn()
+    onTriggered: if (root) root.checkVpn()
   }
 
   // ---------------------------------------------------------------- timers
@@ -294,10 +299,11 @@ Item {
   })
 
   Timer {
+    id: pollTimer
     interval: root.pollMs
     running: true
     repeat: true
-    onTriggered: root.refresh()
+    onTriggered: if (root) root.refresh()
   }
 
   onWatchingChanged: if (watching) {
@@ -308,4 +314,9 @@ Item {
   onFollowVpnChanged: if (followVpn && report.reachable) checkVpn()
 
   Component.onCompleted: refresh()
+  Component.onDestruction: {
+    expectTimer.stop()
+    vpnTimer.stop()
+    pollTimer.stop()
+  }
 }
