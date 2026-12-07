@@ -1,0 +1,83 @@
+#!/usr/bin/python3 -I
+"""Standalone Linux CLI & Waybar helper for qBittorrent (localhost Web UI API).
+
+Usage:
+  qb-cli [--webui-port N] [--status | --json | --waybar]
+  qb-cli [--webui-port N] start|stop|reannounce|listen-port [args...]
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BRIDGE = os.path.join(ROOT, "bridge", "qbt.py")
+
+
+def fmt_rate(bps: int) -> str:
+    bps = max(0, int(bps))
+    for unit in ("B/s", "K/s", "M/s", "G/s"):
+        if bps < 1024 or unit == "G/s":
+            return f"{bps:.1f}{unit}" if unit != "B/s" else f"{bps}{unit}"
+        bps /= 1024.0
+    return "0B/s"
+
+
+def run_bridge(args: list[str]) -> tuple[int, dict]:
+    res = subprocess.run(
+        ["/usr/bin/python3", "-I", BRIDGE] + args,
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+    for line in reversed(res.stdout.splitlines()):
+        line = line.strip()
+        if line:
+            try:
+                return res.returncode, json.loads(line)
+            except ValueError:
+                pass
+    return res.returncode, {"ok": False, "error": res.stderr.strip() or "qBittorrent unreachable"}
+
+
+def main(argv: list[str]) -> int:
+    if "-h" in argv or "--help" in argv:
+        print(__doc__.strip())
+        return 0
+    prefix = []
+    rest = list(argv)
+    if len(rest) >= 2 and rest[0] == "--webui-port":
+        prefix, rest = rest[:2], rest[2:]
+    if rest and rest[0] in ("start", "stop", "reannounce", "listen-port"):
+        rc, data = run_bridge(prefix + rest)
+        print(json.dumps(data, indent=2))
+        return rc
+    rc, data = run_bridge(prefix + ["status"])
+    if "--json" in rest:
+        print(json.dumps(data, indent=2))
+        return rc
+    if "--waybar" in rest:
+        if not data.get("ok"):
+            print(json.dumps({"text": "qB off", "tooltip": data.get("error", "qBittorrent offline"), "class": "offline"}))
+            return 0
+        dl = int(data.get("dlSpeed") or data.get("dl") or 0)
+        ul = int(data.get("upSpeed") or data.get("up") or 0)
+        torrents = data.get("torrents") or []
+        text = f"DL {fmt_rate(dl)}" if dl > 0 else (f"UL {fmt_rate(ul)}" if ul > 0 else f"qB {len(torrents)}")
+        tip = f"Down: {fmt_rate(dl)} | Up: {fmt_rate(ul)}\nTorrents: {len(torrents)}"
+        print(json.dumps({"text": text, "tooltip": tip, "class": "downloading" if dl > 0 else "idle"}, separators=(",", ":")))
+        return 0
+    if not data.get("ok"):
+        print(f"qBittorrent offline: {data.get('error', 'not running on 127.0.0.1')}")
+        return 1
+    dl = int(data.get("dlSpeed") or data.get("dl") or 0)
+    ul = int(data.get("upSpeed") or data.get("up") or 0)
+    print(f"qBittorrent  Down: {fmt_rate(dl)}  Up: {fmt_rate(ul)}  Torrents: {len(data.get('torrents') or [])}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

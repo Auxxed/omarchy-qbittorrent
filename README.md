@@ -1,4 +1,19 @@
-# qBittorrent for Omarchy
+# qBittorrent (for Linux & Omarchy)
+
+**Live qBittorrent speeds, torrent control, free-space monitoring, and automatic VPN port-forwarding sync over localhost `127.0.0.1` — as an Omarchy bar widget or standalone Linux CLI / Waybar helper.**
+
+### Key Use Cases
+- **Glanceable Transfer Bar & One-Click Pause/Resume** — Watch live download/upload rates, ETAs, and active torrents from the bar or Waybar without keeping the full qBittorrent window open.
+- **Automatic VPN Port-Forward Sync** — Keeps qBittorrent's listening port synced when Proton VPN rotates forwarded ports and reannounces trackers immediately.
+- **Standalone Linux / Waybar CLI** — Control qBittorrent safely over its local Web UI API (`bin/qb-cli --waybar`, `--json`, `start`, `stop`, `reannounce`, `listen-port <port>`) on **any Linux desktop**.
+
+```bash
+./bin/qb-cli                        # live download/upload speeds & count
+./bin/qb-cli --waybar               # Waybar JSON {text, tooltip, class}
+./bin/qb-cli listen-port 51413      # update listening port & reannounce
+```
+
+---
 
 qBittorrent in the Omarchy bar, read through its Web UI on `127.0.0.1`.
 
