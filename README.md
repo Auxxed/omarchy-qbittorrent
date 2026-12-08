@@ -1,26 +1,34 @@
 # qBittorrent (for Linux & Omarchy)
 
-**Live qBittorrent speeds, torrent control, free-space monitoring, and automatic VPN port-forwarding sync over localhost `127.0.0.1` — as an Omarchy bar widget or standalone Linux CLI / Waybar helper.**
-
-### Key Use Cases
-- **Glanceable Transfer Bar & One-Click Pause/Resume** — Watch live download/upload rates, ETAs, and active torrents from the bar or Waybar without keeping the full qBittorrent window open.
-- **Automatic VPN Port-Forward Sync** — Keeps qBittorrent's listening port synced when Proton VPN rotates forwarded ports and reannounces trackers immediately.
-- **Standalone Linux / Waybar CLI** — Control qBittorrent safely over its local Web UI API (`bin/qb-cli --waybar`, `--json`, `start`, `stop`, `reannounce`, `listen-port <port>`) on **any Linux desktop**.
-
-```bash
-./bin/qb-cli                        # live download/upload speeds & count
-./bin/qb-cli --waybar               # Waybar JSON {text, tooltip, class}
-./bin/qb-cli listen-port 51413      # update listening port & reannounce
-```
-
----
-
-qBittorrent in the Omarchy bar, read through its Web UI on `127.0.0.1`.
+qBittorrent in the Omarchy bar, read through its Web UI on `127.0.0.1`. A small CLI in this repo does the same thing on any Linux desktop, including Waybar.
 
 - **Bar:** a magnet while idle, a download arrow with the speed (`3.4M`) while something downloads, an upload arrow while it only seeds, and a red alert when a torrent has failed. Left click opens the panel, right click brings up qBittorrent.
 - **Panel:** download and upload speed with qBittorrent's limits and session totals, the listening port, whether peers can reach you, the network interface qBittorrent is bound to, free space where downloads land, and the torrents (Active, Downloading, Finished, All) with progress, speed, ETA and seeds. Click a torrent to stop or start it. The switch at the top stops or starts every torrent.
 - **Follows the VPN's port:** with the Proton VPN plugin (`auxxed.protonvpn`) running, the forwarded port it holds becomes qBittorrent's listening port whenever it moves (a new server means a new port), and every tracker is told at once. Without that plugin this does nothing.
 - **Tells you when downloads finish:** one notification per finished torrent, or one for several at once.
+
+## Install
+
+On Omarchy the plugin is added turned off, so you can read the code before it runs:
+
+```bash
+omarchy plugin add https://github.com/Auxxed/omarchy-qbittorrent.git
+omarchy plugin enable auxxed.qbittorrent
+```
+
+Enable puts it on the right side of the bar. Setup, then Plugins, does the same. The Web UI steps below are still required.
+
+Without Omarchy, clone the repo and use the CLI. It needs Python 3 and the same Web UI:
+
+```bash
+git clone https://github.com/Auxxed/omarchy-qbittorrent.git
+cd omarchy-qbittorrent
+
+./bin/qb-cli                        # live download/upload speeds and count
+./bin/qb-cli --waybar               # Waybar JSON {text, tooltip, class}
+./bin/qb-cli --json                 # status as JSON
+./bin/qb-cli listen-port 51413      # update the listening port and reannounce
+```
 
 ## Setup
 
