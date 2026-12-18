@@ -18,7 +18,7 @@ def load_mod(name, src):
 
 
 def main():
-    old_m = load_mod("qbt_old", subprocess.check_output(["git", "show", "main:bridge/qbt.py"], cwd=ROOT, text=True))
+    old_m = load_mod("qbt_old", subprocess.check_output(["git", "show", "d8bf4808042c:bridge/qbt.py"], cwd=ROOT, text=True))
     new_m = load_mod("qbt_new", (ROOT / "bridge" / "qbt.py").read_text())
 
     states = ["stalledUP", "uploading", "pausedUP", "downloading", "stalledDL", "error"]
