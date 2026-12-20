@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """qBittorrent bridge for the bar widget. Standard library only."""
 
+import errno
 import heapq
 import http.client
 import ipaddress
@@ -9,6 +10,7 @@ import math
 import os
 import re
 import socket
+import stat
 import sys
 import time
 import urllib.parse
@@ -21,6 +23,8 @@ CONNECT_TIMEOUT = 2.0
 REQUEST_DEADLINE = 8.0
 SMALL_MAX = 1 << 20
 TORRENTS_MAX = 48 << 20
+CREDENTIALS_MAX = 4096
+COOKIE_MAX = 512
 MAX_TORRENTS = 50000
 LIST_MAX = 150
 DONE_WINDOW = 900
@@ -31,6 +35,7 @@ HASH_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 STATE_RE = re.compile(r"[A-Za-z]{1,24}")
 PORT_RE = re.compile(r"[1-9][0-9]{0,4}")
 VERSION_RE = re.compile(r"v?[0-9]{1,3}(?:\.[0-9]{1,4}){1,3}[A-Za-z0-9.+-]{0,20}")
+SID_RE = re.compile(r"[A-Za-z0-9!#$%&'()*+\-./:<=>?@\[\]^_`{|}~]{1,256}")
 CONNECTION = frozenset(("connected", "firewalled", "disconnected"))
 CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff<>&]")
 
@@ -53,7 +58,7 @@ COUNT_BUCKET = {
 }
 PROBLEMS = {
     "refused": "Nothing answers on 127.0.0.1:{port}.",
-    "auth": 'qBittorrent\'s Web UI wants a password. Tick "Bypass authentication for clients on localhost" in Options, Web UI.',
+    "auth": "qBittorrent's Web UI requires login. Save QBT_USERNAME and QBT_PASSWORD in ~/.config/omarchy/qbittorrent.env (chmod 600).",
     "rejected": "qBittorrent's Web UI turned the request away (host header or CSRF check).",
     "timeout": "qBittorrent did not answer in time.",
     "too-big": "qBittorrent's answer was too large to read.",
@@ -86,31 +91,207 @@ def whole(value, high=1 << 60):
     return int(number(value, 0, high, 0))
 
 
-def request(port, method, path, form=None, limit=SMALL_MAX):
-    deadline = time.monotonic() + REQUEST_DEADLINE
+def credentials_path():
+    explicit = os.environ.get("QBT_CREDENTIALS_FILE", "")
+    if explicit:
+        if not os.path.isabs(explicit):
+            raise ApiError("auth", "QBT_CREDENTIALS_FILE must be an absolute path.")
+        return explicit, True
+    cfg = os.environ.get("XDG_CONFIG_HOME", "")
+    if not cfg or not os.path.isabs(cfg):
+        home = os.environ.get("HOME", "")
+        if not home or not os.path.isabs(home):
+            return "", False
+        cfg = os.path.join(home, ".config")
+    return os.path.join(cfg, "omarchy", "qbittorrent.env"), False
+
+
+def _read_private_file(path, limit):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ApiError("auth", "The qBittorrent credentials file must be a regular file.")
+        if st.st_uid != os.getuid():
+            raise ApiError("auth", "The qBittorrent credentials file must be owned by your user.")
+        if (st.st_mode & 0o077) != 0:
+            raise ApiError("auth", "The qBittorrent credentials file is readable by others. Run: chmod 600 ~/.config/omarchy/qbittorrent.env")
+        buf = bytearray()
+        while len(buf) <= limit:
+            chunk = os.read(fd, limit + 1 - len(buf))
+            if not chunk:
+                break
+            buf += chunk
+        if len(buf) > limit:
+            raise ApiError("auth", "The qBittorrent credentials file is too large.")
+        return bytes(buf)
+    finally:
+        os.close(fd)
+
+
+def load_credentials():
+    path, explicit = credentials_path()
+    if not path:
+        return None
+    try:
+        raw = _read_private_file(path, CREDENTIALS_MAX)
+    except FileNotFoundError:
+        if explicit:
+            raise ApiError("auth", "The configured qBittorrent credentials file was not found.")
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ApiError("auth", "Refusing to read qBittorrent credentials from a symbolic link.")
+        raise ApiError("auth", "Could not open the qBittorrent credentials file.")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ApiError("auth", "The qBittorrent credentials file must be valid UTF-8.")
+    creds = {}
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if "=" not in raw_line:
+            raise ApiError("auth", "Invalid line in the qBittorrent credentials file (expected KEY=VALUE).")
+        key, val = raw_line.split("=", 1)
+        key = key.strip()
+        if key.startswith("export "):
+            key = key[7:].strip()
+        val = val.rstrip("\r\n")
+        if key in ("QBT_USERNAME", "QBT_PASSWORD"):
+            creds[key] = val
+    user = creds.get("QBT_USERNAME", "")
+    pw = creds.get("QBT_PASSWORD", "")
+    if not user or not pw or "\x00" in user or "\x00" in pw:
+        raise ApiError("auth", "Set both QBT_USERNAME and QBT_PASSWORD in ~/.config/omarchy/qbittorrent.env.")
+    return user, pw
+
+
+def _runtime_cache_paths(port):
+    rdir = os.environ.get("XDG_RUNTIME_DIR", "")
+    if not rdir or not os.path.isabs(rdir):
+        return "", ""
+    try:
+        st = os.lstat(rdir)
+    except OSError:
+        return "", ""
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or (st.st_mode & 0o077) != 0:
+        return "", ""
+    cdir = os.path.join(rdir, "auxxed.qbittorrent")
+    return cdir, os.path.join(cdir, f"sid-{port}")
+
+
+def load_cached_sid(port):
+    cdir, path = _runtime_cache_paths(port)
+    if not path:
+        return ""
+    try:
+        st = os.lstat(cdir)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or (st.st_mode & 0o077) != 0:
+            return ""
+        raw = _read_private_file(path, COOKIE_MAX)
+        sid = raw.decode("ascii").strip()
+    except (OSError, ApiError, UnicodeDecodeError):
+        return ""
+    return sid if SID_RE.fullmatch(sid) else ""
+
+
+def save_cached_sid(port, sid):
+    if not SID_RE.fullmatch(sid):
+        return
+    cdir, path = _runtime_cache_paths(port)
+    if not path:
+        return
+    tmp = ""
+    try:
+        os.makedirs(cdir, mode=0o700, exist_ok=True)
+        st = os.lstat(cdir)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or (st.st_mode & 0o077) != 0:
+            return
+        tmp = os.path.join(cdir, f".sid-{port}-{os.getpid()}-{os.urandom(4).hex()}")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            os.write(fd, (sid + "\n").encode("ascii"))
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+        tmp = ""
+    except OSError:
+        pass
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def clear_cached_sid(port):
+    _cdir, path = _runtime_cache_paths(port)
+    if path:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def _extract_sid(set_cookies):
+    for header in set_cookies:
+        first = header.split(";", 1)[0].strip()
+        if "=" not in first:
+            continue
+        name, value = first.split("=", 1)
+        if name.strip() == "SID":
+            value = value.strip()
+            if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+                value = value[1:-1]
+            if SID_RE.fullmatch(value):
+                return value
+    return ""
+
+
+def _remaining(deadline):
+    rem = deadline - time.monotonic()
+    if rem <= 0.001:
+        raise ApiError("timeout")
+    return rem
+
+
+def _http_call(port, method, path, form=None, limit=SMALL_MAX, cookie="", deadline=None):
+    if deadline is None:
+        deadline = time.monotonic() + REQUEST_DEADLINE
     origin = f"http://{HOST}:{port}"
     headers = {
         "Host": f"{HOST}:{port}", "Accept": "application/json, text/plain;q=0.9",
         "Connection": "close", "User-Agent": "auxxed.qbittorrent",
         "Origin": origin, "Referer": origin + "/",
     }
+    if cookie:
+        headers["Cookie"] = f"SID={cookie}"
     body = None
     if form is not None:
         body = urllib.parse.urlencode(form).encode("ascii")
         headers["Content-Type"] = "application/x-www-form-urlencoded"
-    conn = http.client.HTTPConnection(HOST, port, timeout=CONNECT_TIMEOUT)
+    rem = _remaining(deadline)
+    conn = http.client.HTTPConnection(HOST, port, timeout=min(CONNECT_TIMEOUT, rem))
     try:
         try:
             conn.request(method, path, body=body, headers=headers)
+            rem = _remaining(deadline)
+            if conn.sock is not None:
+                conn.sock.settimeout(rem)
             resp = conn.getresponse()
+            _remaining(deadline)
             declared = resp.getheader("Content-Length", "")
             if declared.isdigit() and int(declared) > limit:
                 raise ApiError("too-big")
             data = bytearray()
             while True:
-                if time.monotonic() > deadline:
-                    raise ApiError("timeout")
-                chunk = resp.read(min(65536, limit + 1 - len(data)))
+                rem = _remaining(deadline)
+                if conn.sock is not None:
+                    conn.sock.settimeout(rem)
+                chunk = resp.read1(min(65536, limit + 1 - len(data)))
                 if not chunk:
                     break
                 data += chunk
@@ -123,33 +304,116 @@ def request(port, method, path, form=None, limit=SMALL_MAX):
         except (OSError, http.client.HTTPException):
             raise ApiError("error")
         status = resp.status
+        set_cookies = resp.headers.get_all("Set-Cookie", [])
     finally:
         conn.close()
-    if status in (401, 403, 404):
-        raise ApiError({403: "auth", 401: "rejected", 404: "missing"}[status])
-    if status != 200:
-        raise ApiError("error", f"qBittorrent's Web UI answered HTTP {status}.")
-    return bytes(data)
+    return status, bytes(data), set_cookies
 
 
 def _no_constants(name):
     raise ValueError("not a finite number: " + name)
 
 
-def get_json(port, path, limit=SMALL_MAX):
-    raw = request(port, "GET", path, limit=limit)
-    try:
-        return json.loads(raw.decode("utf-8"), parse_constant=_no_constants)
-    except (UnicodeDecodeError, ValueError, RecursionError):
-        raise ApiError("error", "qBittorrent's answer was not JSON.")
+class Client:
+    """Loopback qBittorrent Web UI client with cookie auth and a shared monotonic deadline."""
+
+    def __init__(self, port, deadline=None):
+        self.port = port
+        self.deadline = (time.monotonic() + REQUEST_DEADLINE) if deadline is None else deadline
+        self._creds_loaded = False
+        self._creds = None
+        self._sid = ""
+
+    def _credentials(self):
+        if not self._creds_loaded:
+            self._creds = load_credentials()
+            self._creds_loaded = True
+        return self._creds
+
+    def _login(self):
+        creds = self._credentials()
+        if creds is None:
+            return False
+        user, pw = creds
+        status, data, set_cookies = _http_call(
+            self.port, "POST", "/api/v2/auth/login",
+            form={"username": user, "password": pw},
+            limit=4096, deadline=self.deadline,
+        )
+        if status == 403:
+            raise ApiError("auth", "qBittorrent blocked Web UI login (too many failed attempts).")
+        if status == 401:
+            raise ApiError("rejected")
+        if status != 200:
+            raise ApiError("error", f"qBittorrent's Web UI answered HTTP {status} during login.")
+        if data.decode("utf-8", "replace").strip() != "Ok.":
+            raise ApiError("auth", "qBittorrent rejected the Web UI username or password in ~/.config/omarchy/qbittorrent.env.")
+        sid = _extract_sid(set_cookies)
+        if not sid:
+            raise ApiError("auth", "qBittorrent login succeeded without returning a session cookie.")
+        self._sid = sid
+        save_cached_sid(self.port, sid)
+        return True
+
+    def _ensure_session(self):
+        if self._credentials() is None:
+            return False
+        if self._sid:
+            return False
+        cached = load_cached_sid(self.port)
+        if cached:
+            self._sid = cached
+            return False
+        return self._login()
+
+    def request(self, method, path, form=None, limit=SMALL_MAX):
+        just_logged_in = self._ensure_session()
+        status, data, _ = _http_call(
+            self.port, method, path, form=form, limit=limit,
+            cookie=self._sid, deadline=self.deadline,
+        )
+        if status == 403 and self._credentials() is not None and not just_logged_in:
+            self._sid = ""
+            clear_cached_sid(self.port)
+            self._login()
+            status, data, _ = _http_call(
+                self.port, method, path, form=form, limit=limit,
+                cookie=self._sid, deadline=self.deadline,
+            )
+        if status in (401, 403, 404):
+            raise ApiError({403: "auth", 401: "rejected", 404: "missing"}[status])
+        if status != 200:
+            raise ApiError("error", f"qBittorrent's Web UI answered HTTP {status}.")
+        return data
+
+    def get_json(self, path, limit=SMALL_MAX):
+        raw = self.request("GET", path, limit=limit)
+        try:
+            return json.loads(raw.decode("utf-8"), parse_constant=_no_constants)
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            raise ApiError("error", "qBittorrent's answer was not JSON.")
+
+    def get_text(self, path, limit=4096):
+        return self.request("GET", path, limit=limit).decode("utf-8", "replace").strip()
+
+    def post(self, path, form):
+        self.request("POST", path, form=form)
 
 
-def get_text(port, path, limit=4096):
-    return request(port, "GET", path, limit=limit).decode("utf-8", "replace").strip()
+def request(port, method, path, form=None, limit=SMALL_MAX, deadline=None):
+    return Client(port, deadline=deadline).request(method, path, form=form, limit=limit)
 
 
-def post(port, path, form):
-    request(port, "POST", path, form=form)
+def get_json(port, path, limit=SMALL_MAX, deadline=None):
+    return Client(port, deadline=deadline).get_json(path, limit=limit)
+
+
+def get_text(port, path, limit=4096, deadline=None):
+    return Client(port, deadline=deadline).get_text(path, limit=limit)
+
+
+def post(port, path, form, deadline=None):
+    Client(port, deadline=deadline).post(path, form)
 
 
 def qbittorrent_running():
@@ -302,11 +566,12 @@ def cmd_status(port, args):
     if args:
         return {"ok": False, "error": "status takes no arguments"}
     out = {"ok": True, "webuiPort": port, "reachable": False, "running": True, "problem": "", "error": ""}
+    client = Client(port)
     try:
-        transfer = shape_transfer(get_json(port, "/api/v2/transfer/info"))
-        prefs, free = shape_prefs(get_json(port, "/api/v2/app/preferences"))
-        counts, torrents, done = summarize(get_json(port, "/api/v2/torrents/info", TORRENTS_MAX), int(time.time()))
-        version = get_text(port, "/api/v2/app/version")
+        transfer = shape_transfer(client.get_json("/api/v2/transfer/info"))
+        prefs, free = shape_prefs(client.get_json("/api/v2/app/preferences"))
+        counts, torrents, done = summarize(client.get_json("/api/v2/torrents/info", TORRENTS_MAX), int(time.time()))
+        version = client.get_text("/api/v2/app/version")
     except ApiError as exc:
         out["problem"], out["error"] = exc.kind, str(exc)
         if exc.kind == "refused":
@@ -322,13 +587,14 @@ def switch(port, args, start):
     verb = "start" if start else "stop"
     if len(args) != 1 or not (args[0] == "all" or HASH_RE.fullmatch(args[0])):
         return {"ok": False, "error": verb + " takes one torrent hash or all"}
+    client = Client(port)
     try:
         try:
-            post(port, "/api/v2/torrents/" + verb, {"hashes": args[0]})
+            client.post("/api/v2/torrents/" + verb, {"hashes": args[0]})
         except ApiError as exc:
             if exc.kind != "missing":
                 raise
-            post(port, "/api/v2/torrents/" + ("resume" if start else "pause"), {"hashes": args[0]})
+            client.post("/api/v2/torrents/" + ("resume" if start else "pause"), {"hashes": args[0]})
     except ApiError as exc:
         return failure(exc)
     every = args[0] == "all"
@@ -343,8 +609,9 @@ def cmd_stop(port, args): return switch(port, args, False)
 def cmd_reannounce(port, args):
     if args:
         return {"ok": False, "error": "reannounce takes no arguments"}
+    client = Client(port)
     try:
-        post(port, "/api/v2/torrents/reannounce", {"hashes": "all"})
+        client.post("/api/v2/torrents/reannounce", {"hashes": "all"})
     except ApiError as exc:
         return failure(exc)
     return {"ok": True, "message": "Every tracker was asked again"}
@@ -354,12 +621,13 @@ def cmd_listen_port(port, args):
     if len(args) != 1 or not PORT_RE.fullmatch(args[0]) or int(args[0]) > 65535:
         return {"ok": False, "error": "listen-port takes a port from 1 to 65535"}
     want = int(args[0])
+    client = Client(port)
     try:
-        post(port, "/api/v2/app/setPreferences", {"json": json.dumps({"listen_port": want, "random_port": False})})
-        prefs, _ = shape_prefs(get_json(port, "/api/v2/app/preferences"))
+        client.post("/api/v2/app/setPreferences", {"json": json.dumps({"listen_port": want, "random_port": False})})
+        prefs, _ = shape_prefs(client.get_json("/api/v2/app/preferences"))
         if prefs["listenPort"] != want:
             return {"ok": False, "error": f"qBittorrent kept port {prefs['listenPort']}."}
-        post(port, "/api/v2/torrents/reannounce", {"hashes": "all"})
+        client.post("/api/v2/torrents/reannounce", {"hashes": "all"})
     except ApiError as exc:
         return failure(exc)
     return {"ok": True, "port": want, "message": f"Listening on port {want}; the trackers were told"}

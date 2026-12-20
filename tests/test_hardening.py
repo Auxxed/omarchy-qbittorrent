@@ -143,6 +143,26 @@ class Hardening(unittest.TestCase):
             self.assertIsNone(re.search(r"(?<![\w.])Color\.[a-z]", text), f"{path.name}: bare Color.x is undefined on Qt 6.12")
             self.assertIsNone(re.search(r"\bduration:\s*\d+", text), f"{path.name}: use Style.duration()")
 
+    def test_no_auth_bypass_recommended_or_cli_credentials(self):
+        for rel in ("README.md", "Panel.qml", "bridge/qbt.py"):
+            text = (ROOT / rel).read_text()
+            self.assertNotRegex(text, r'(?i)tick\s+"?bypass authentication', rel)
+        bridge = (ROOT / "bridge" / "qbt.py").read_text()
+        for bad_flag in ("--password", "--username", "--user", "--pass"):
+            self.assertNotIn(bad_flag, bridge, bad_flag)
+
+    def test_service_has_process_watchdogs(self):
+        text = (ROOT / "Service.qml").read_text()
+        for token in (
+            "id: statusWatchdog", "id: statusKillTimer",
+            "id: actionWatchdog", "id: actionKillTimer",
+            "statusWatchdog.restart()", "statusWatchdog.stop()",
+            "actionWatchdog.restart()", "actionWatchdog.stop()",
+            "statusProc.signal(15)", "statusProc.signal(9)",
+            "actionProc.signal(15)", "actionProc.signal(9)",
+        ):
+            self.assertIn(token, text, token)
+
     def test_no_agent_files_or_dev_junk(self):
         for name in ("AGENTS.md", "CLAUDE.md", ".claude", ".codex", ".agents", ".gemini", "__pycache__"):
             self.assertFalse((ROOT / name).exists(), name)

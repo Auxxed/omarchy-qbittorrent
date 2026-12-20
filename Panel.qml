@@ -497,7 +497,7 @@ Panel {
                   if (p === "webui-off")
                     return "qBittorrent runs, but its Web UI is off, and the bar reads qBittorrent through it."
                   if (p === "auth")
-                    return "qBittorrent's Web UI asks for a password. The bar never holds one: it needs the Web UI to let this computer in without it."
+                    return root.r.error !== "" ? root.r.error : "qBittorrent's Web UI requires authentication."
                   return root.r.error !== "" ? root.r.error : "qBittorrent's Web UI did not answer."
                 }
                 color: root.fg
@@ -511,9 +511,9 @@ Panel {
                 width: parent.width
                 wrapMode: Text.WordWrap
                 text: root.r.problem === "auth"
-                  ? "In qBittorrent: Tools, Options, Web UI. Tick \"Bypass authentication for clients on localhost\" and apply."
+                  ? "Save QBT_USERNAME and QBT_PASSWORD in ~/.config/omarchy/qbittorrent.env with mode 0600 (chmod 600), and keep Web UI authentication enabled."
                   : "In qBittorrent: Tools, Options, Web UI. Tick \"Web User Interface\", set the IP address to 127.0.0.1 and the port to "
-                    + root.webuiPort + ", tick \"Bypass authentication for clients on localhost\" and apply."
+                    + root.webuiPort + ", set a username and password, and save them in ~/.config/omarchy/qbittorrent.env (chmod 600)."
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
@@ -772,7 +772,7 @@ Panel {
               textFormat: Text.PlainText
               width: parent.width
               elide: Text.ElideMiddle
-              text: "Web UI at 127.0.0.1:" + root.webuiPort + " · no password stored"
+              text: "Web UI at 127.0.0.1:" + root.webuiPort + " · auth via ~/.config/omarchy/qbittorrent.env"
               color: root.faint
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption

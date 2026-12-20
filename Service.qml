@@ -57,6 +57,11 @@ Item {
   signal finished(bool ok, string what, string message)
 
   readonly property int maxReport: 1024 * 1024
+  // Outer watchdogs above bridge/qbt.py's 8 s monotonic deadline so a stalled
+  // child process can never leave refresh or an action wedged indefinitely.
+  readonly property int bridgeTimeoutMs: 12000
+  readonly property int killGraceMs: 1500
+  readonly property int vpnTimeoutMs: 8000
 
   function parse(text) {
     var trimmed = String(text || "").replace(/^\s+|\s+$/g, "")
@@ -79,6 +84,7 @@ Item {
   property string statusBuf: ""
   property bool statusOver: false
   property bool statusAgain: false
+  property bool statusTimedOut: false
 
   function refresh() {
     if (statusProc.running) {
@@ -87,8 +93,32 @@ Item {
     }
     statusBuf = ""
     statusOver = false
+    statusTimedOut = false
     statusProc.command = bridge(["status"])
     statusProc.running = true
+    statusWatchdog.restart()
+  }
+
+  Timer {
+    id: statusWatchdog
+    interval: root.bridgeTimeoutMs
+    onTriggered: {
+      if (!root) return
+      if (statusProc.running) {
+        root.statusTimedOut = true
+        statusProc.signal(15)
+        statusKillTimer.restart()
+      }
+    }
+  }
+
+  Timer {
+    id: statusKillTimer
+    interval: root.killGraceMs
+    onTriggered: {
+      if (!root) return
+      if (statusProc.running) statusProc.signal(9)
+    }
   }
 
   // Set when qBittorrent was just started from the bar, so it is noticed
@@ -138,6 +168,7 @@ Item {
           root.statusOver = true
           root.statusBuf = ""
           statusProc.signal(15)
+          statusKillTimer.restart()
           return
         }
         root.statusBuf += chunk
@@ -145,31 +176,77 @@ Item {
     }
     onExited: function(exitCode) {
       if (!root) return
-      var msg = root.statusOver ? null : root.parse(root.statusBuf)
+      statusWatchdog.stop()
+      statusKillTimer.stop()
+      var timedOut = root.statusTimedOut
+      root.statusTimedOut = false
+      var msg = timedOut
+        ? { ok: true, reachable: false, running: true, problem: "timeout", error: "qBittorrent did not answer in time." }
+        : (root.statusOver ? null : root.parse(root.statusBuf))
       root.statusBuf = ""
       root.applyReport(msg)
-      if (root.statusAgain) {
-        root.statusAgain = false
-        root.refresh()
-      }
+      var again = root.statusAgain
+      root.statusAgain = false
+      if (!timedOut && again) root.refresh()
     }
   }
 
   // --------------------------------------------------------------- actions
 
   property string actionBuf: ""
+  property bool actionTimedOut: false
+
+  function finishAction(ok, kind, text, msg, timedOut) {
+    root.actionBuf = ""
+    root.busy = false
+    root.action = ""
+    root.actionTarget = ""
+    if (ok) root.notice = text
+    else root.lastError = text
+    if (ok && kind === "listen-port") root.portSynced(Math.round(Number(msg.port)) || 0, root.autoSync)
+    root.finished(ok, kind, text)
+    if (!timedOut) root.refresh()
+  }
 
   function start(kind, args, target) {
-    if (busy) return false
+    if (busy || actionProc.running) return false
     busy = true
     action = kind
     actionTarget = target || ""
     lastError = ""
     notice = ""
     actionBuf = ""
+    actionTimedOut = false
     actionProc.command = bridge(args)
     actionProc.running = true
+    actionWatchdog.restart()
     return true
+  }
+
+  Timer {
+    id: actionWatchdog
+    interval: root.bridgeTimeoutMs
+    onTriggered: {
+      if (!root) return
+      if (actionProc.running) {
+        root.actionTimedOut = true
+        actionProc.signal(15)
+        actionKillTimer.restart()
+      } else if (root.busy) {
+        var kind = root.action
+        root.actionTimedOut = false
+        root.finishAction(false, kind, "qBittorrent did not answer in time.", null, true)
+      }
+    }
+  }
+
+  Timer {
+    id: actionKillTimer
+    interval: root.killGraceMs
+    onTriggered: {
+      if (!root) return
+      if (actionProc.running) actionProc.signal(9)
+    }
   }
 
   function startTorrent(hash) {
@@ -203,19 +280,17 @@ Item {
     }
     onExited: function(exitCode) {
       if (!root) return
-      var msg = root.parse(root.actionBuf)
+      actionWatchdog.stop()
+      actionKillTimer.stop()
+      var timedOut = root.actionTimedOut
+      root.actionTimedOut = false
+      var msg = timedOut ? null : root.parse(root.actionBuf)
       var kind = root.action
-      root.actionBuf = ""
-      root.busy = false
-      root.action = ""
-      root.actionTarget = ""
-      var ok = !!msg && msg.ok === true
-      var text = msg ? T.plain(ok ? msg.message : msg.error, 300) : "The bridge stopped unexpectedly"
-      if (ok) root.notice = text
-      else root.lastError = text
-      if (ok && kind === "listen-port") root.portSynced(Math.round(Number(msg.port)) || 0, root.autoSync)
-      root.finished(ok, kind, text)
-      root.refresh()
+      var ok = !timedOut && !!msg && msg.ok === true
+      var text = timedOut
+        ? "qBittorrent did not answer in time."
+        : (msg ? T.plain(ok ? msg.message : msg.error, 300) : "The bridge stopped unexpectedly")
+      root.finishAction(ok, kind, text, msg, timedOut)
     }
   }
 
@@ -239,6 +314,28 @@ Item {
     if (vpnProc.running) return
     vpnBuf = ""
     vpnProc.running = true
+    vpnWatchdog.restart()
+  }
+
+  Timer {
+    id: vpnWatchdog
+    interval: root.vpnTimeoutMs
+    onTriggered: {
+      if (!root) return
+      if (vpnProc.running) {
+        vpnProc.signal(15)
+        vpnKillTimer.restart()
+      }
+    }
+  }
+
+  Timer {
+    id: vpnKillTimer
+    interval: root.killGraceMs
+    onTriggered: {
+      if (!root) return
+      if (vpnProc.running) vpnProc.signal(9)
+    }
   }
 
   function maybeSyncPort() {
@@ -268,6 +365,8 @@ Item {
     }
     onExited: function(exitCode) {
       if (!root) return
+      vpnWatchdog.stop()
+      vpnKillTimer.stop()
       var s = root.vpnBuf.replace(/\s+/g, "")
       root.vpnBuf = ""
       var p = /^[1-9][0-9]{0,4}$/.test(s) ? Number(s) : 0
@@ -318,5 +417,14 @@ Item {
     expectTimer.stop()
     vpnTimer.stop()
     pollTimer.stop()
+    statusWatchdog.stop()
+    statusKillTimer.stop()
+    actionWatchdog.stop()
+    actionKillTimer.stop()
+    vpnWatchdog.stop()
+    vpnKillTimer.stop()
+    if (statusProc.running) statusProc.signal(15)
+    if (actionProc.running) actionProc.signal(15)
+    if (vpnProc.running) vpnProc.signal(15)
   }
 }

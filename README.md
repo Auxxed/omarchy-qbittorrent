@@ -32,16 +32,30 @@ cd omarchy-qbittorrent
 
 ## Setup
 
-The plugin only talks to qBittorrent's Web UI, and only from this computer. In qBittorrent:
+The plugin only talks to qBittorrent's Web UI on `127.0.0.1`, using qBittorrent's own Web UI authentication so other local accounts cannot access or modify your torrents.
+
+In qBittorrent:
 
 1. **Tools → Options → Web UI**
 2. Tick **Web User Interface (Remote control)**
 3. **IP address:** `127.0.0.1` (so the Web UI is not on your network). **Port:** `8080`, or set yours in the panel's settings.
 4. Leave **Use UPnP / NAT-PMP** unticked
-5. Under **Authentication**, tick **Bypass authentication for clients on localhost**
+5. Under **Authentication**, set a username and password and leave **Bypass authentication for clients on localhost** unticked
 6. **Apply**
 
-The panel says what is missing if qBittorrent is not running, its Web UI is off, or it asks for a password.
+Then save those Web UI credentials in a user-only (`0600`) file at `~/.config/omarchy/qbittorrent.env` (one `KEY=VALUE` per line, no quotes):
+
+```bash
+install -m 600 /dev/null ~/.config/omarchy/qbittorrent.env
+cat > ~/.config/omarchy/qbittorrent.env <<'EOF'
+QBT_USERNAME=your-webui-username
+QBT_PASSWORD=your-webui-password
+EOF
+```
+
+`bridge/qbt.py` checks that the file is a regular file owned by your user with mode `0600` (no group or world permissions), signs in via `POST /api/v2/auth/login` with a `SID` session cookie, re-authenticates automatically if the session expires, and never puts credentials on a command line or in logs. You can point to a different `0600` file with `QBT_CREDENTIALS_FILE` (or `XDG_CONFIG_HOME`).
+
+The panel says what is missing if qBittorrent is not running, its Web UI is off, or authentication fails.
 
 ## Keys in the panel
 
@@ -66,7 +80,7 @@ IPC only opens the panel or reads the state; nothing that changes qBittorrent is
 
 ## How it works
 
-`bridge/qbt.py` (Python standard library only) runs once per poll: every 1.5 s while the panel is open, every 3 s while something downloads and every 10 s otherwise. While qBittorrent is closed it is looked for every 30 s (every 2 s for 45 s after you start it from the bar, every 15 s when its Web UI is the trouble). It asks the Web UI for the transfer totals, the preferences and the torrent list over plain HTTP to `127.0.0.1`. Plain HTTP is used for loopback only, and no proxy or redirect is followed. There is no password: the Web UI lets this computer in without one, so nothing secret is stored, sent or put on a command line. Every answer is read against a deadline and a byte cap (1 MiB, or 48 MiB for the torrent list) and checked field by field. Torrent names are shown as plain text with markup and control characters removed.
+`bridge/qbt.py` (Python standard library only) runs once per poll: every 1.5 s while the panel is open, every 3 s while something downloads and every 10 s otherwise. While qBittorrent is closed it is looked for every 30 s (every 2 s for 45 s after you start it from the bar, every 15 s when its Web UI is the trouble). It asks the Web UI for the transfer totals, the preferences and the torrent list over plain HTTP to `127.0.0.1`. Plain HTTP is used for loopback only, and no proxy or redirect is followed. When `~/.config/omarchy/qbittorrent.env` (mode `0600`) is present, it authenticates through `POST /api/v2/auth/login`, caches the ephemeral `SID` session cookie under `$XDG_RUNTIME_DIR/auxxed.qbittorrent/` (`0700`/`0600`), and re-authenticates on HTTP `403`. Every command shares one monotonic deadline (8 s) passed as the remaining socket timeout to each connect, response, and chunk read, plus a byte cap (1 MiB, or 48 MiB for the torrent list), and `Service.qml` enforces outer watchdog timers (12 s) that terminate stalled bridge processes. Every answer is checked field by field, and torrent names are shown as plain text with markup and control characters removed.
 
 What the plugin changes in qBittorrent, and only on request or with **Follow the VPN's port** on:
 
@@ -94,7 +108,7 @@ node tests/test_torrent.js
 omarchy plugin remove auxxed.qbittorrent
 ```
 
-The plugin writes no files of its own; its settings go with its bar entry. qBittorrent keeps its own settings, including the Web UI being on and the last listening port the plugin set. Turn the Web UI off in qBittorrent's Options if you no longer want it.
+Settings go with the bar entry. Remove `~/.config/omarchy/qbittorrent.env` if you created it (the ephemeral session cookie in `$XDG_RUNTIME_DIR/auxxed.qbittorrent/` is cleared automatically on logout). qBittorrent keeps its own settings, including the Web UI being on and the last listening port the plugin set. Turn the Web UI off in qBittorrent's Options if you no longer want it.
 
 ## License
 
