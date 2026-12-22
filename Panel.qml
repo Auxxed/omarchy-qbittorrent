@@ -772,7 +772,7 @@ Panel {
               textFormat: Text.PlainText
               width: parent.width
               elide: Text.ElideMiddle
-              text: "Web UI at 127.0.0.1:" + root.webuiPort + " · auth via ~/.config/omarchy/qbittorrent.env"
+              text: "Web UI at 127.0.0.1:" + root.webuiPort + " · sign-in: qbittorrent.env"
               color: root.faint
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
