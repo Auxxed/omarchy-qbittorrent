@@ -36,6 +36,10 @@ STATE_RE = re.compile(r"[A-Za-z]{1,24}")
 PORT_RE = re.compile(r"[1-9][0-9]{0,4}")
 VERSION_RE = re.compile(r"v?[0-9]{1,3}(?:\.[0-9]{1,4}){1,3}[A-Za-z0-9.+-]{0,20}")
 SID_RE = re.compile(r"[A-Za-z0-9!#$%&'()*+\-./:<=>?@\[\]^_`{|}~]{1,256}")
+# "SID" up to qBittorrent 5.1, "QBT_SID_<Web UI port>" from 5.2.
+COOKIE_NAME_RE = re.compile(r"(?:QBT_)?SID(?:_[0-9]{1,5})?")
+WRONG_LOGIN = ("qBittorrent rejected the Web UI username or password in ~/.config/omarchy/qbittorrent.env. "
+               "It is not tried again until that file is saved (repeating it gets this computer banned).")
 CONNECTION = frozenset(("connected", "firewalled", "disconnected"))
 CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff<>&]")
 
@@ -182,7 +186,7 @@ def _runtime_cache_paths(port):
     return cdir, os.path.join(cdir, f"sid-{port}")
 
 
-def load_cached_sid(port):
+def load_cached_session(port):
     cdir, path = _runtime_cache_paths(port)
     if not path:
         return ""
@@ -191,28 +195,37 @@ def load_cached_sid(port):
         if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or (st.st_mode & 0o077) != 0:
             return ""
         raw = _read_private_file(path, COOKIE_MAX)
-        sid = raw.decode("ascii").strip()
+        cookie = raw.decode("ascii").strip()
     except (OSError, ApiError, UnicodeDecodeError):
         return ""
-    return sid if SID_RE.fullmatch(sid) else ""
+    return cookie if _valid_cookie(cookie) else ""
 
 
-def save_cached_sid(port, sid):
-    if not SID_RE.fullmatch(sid):
+def _valid_cookie(cookie):
+    name, eq, value = cookie.partition("=")
+    return bool(eq and COOKIE_NAME_RE.fullmatch(name) and SID_RE.fullmatch(value))
+
+
+def save_cached_session(port, cookie):
+    if not _valid_cookie(cookie):
         return
     cdir, path = _runtime_cache_paths(port)
     if not path:
         return
+    _write_runtime(cdir, path, cookie)
+
+
+def _write_runtime(cdir, path, text):
     tmp = ""
     try:
         os.makedirs(cdir, mode=0o700, exist_ok=True)
         st = os.lstat(cdir)
         if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or (st.st_mode & 0o077) != 0:
             return
-        tmp = os.path.join(cdir, f".sid-{port}-{os.getpid()}-{os.urandom(4).hex()}")
+        tmp = os.path.join(cdir, f".tmp-{os.getpid()}-{os.urandom(4).hex()}")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         try:
-            os.write(fd, (sid + "\n").encode("ascii"))
+            os.write(fd, (text + "\n").encode("ascii"))
         finally:
             os.close(fd)
         os.replace(tmp, path)
@@ -227,7 +240,51 @@ def save_cached_sid(port, sid):
                 pass
 
 
-def clear_cached_sid(port):
+def _credentials_stamp():
+    """Which version of the credentials file this is; says nothing of what is in it."""
+    try:
+        path, _explicit = credentials_path()
+        st = os.lstat(path)
+    except (OSError, ApiError):
+        return ""
+    return f"{st.st_ino}.{st.st_size}.{st.st_mtime_ns}.{st.st_ctime_ns}"
+
+
+def _refused_path(port):
+    cdir, _path = _runtime_cache_paths(port)
+    return (cdir, os.path.join(cdir, f"refused-{port}")) if cdir else ("", "")
+
+
+def login_was_refused(port):
+    """True when qBittorrent already turned down the credentials file as it
+    is now. qBittorrent bans an address for an hour after five failures."""
+    _cdir, path = _refused_path(port)
+    if not path:
+        return False
+    try:
+        stamp = _read_private_file(path, COOKIE_MAX).decode("ascii").strip()
+    except (OSError, ApiError, UnicodeDecodeError):
+        return False
+    return bool(stamp) and stamp == _credentials_stamp()
+
+
+def note_refused_login(port):
+    cdir, path = _refused_path(port)
+    stamp = _credentials_stamp()
+    if path and stamp:
+        _write_runtime(cdir, path, stamp)
+
+
+def clear_refused_login(port):
+    _cdir, path = _refused_path(port)
+    if path:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def clear_cached_session(port):
     _cdir, path = _runtime_cache_paths(port)
     if path:
         try:
@@ -236,18 +293,20 @@ def clear_cached_sid(port):
             pass
 
 
-def _extract_sid(set_cookies):
+def _extract_session(set_cookies):
+    """The session cookie as "name=value", or ""."""
     for header in set_cookies:
         first = header.split(";", 1)[0].strip()
         if "=" not in first:
             continue
         name, value = first.split("=", 1)
-        if name.strip() == "SID":
+        name = name.strip()
+        if COOKIE_NAME_RE.fullmatch(name):
             value = value.strip()
             if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
                 value = value[1:-1]
             if SID_RE.fullmatch(value):
-                return value
+                return f"{name}={value}"
     return ""
 
 
@@ -268,7 +327,7 @@ def _http_call(port, method, path, form=None, limit=SMALL_MAX, cookie="", deadli
         "Origin": origin, "Referer": origin + "/",
     }
     if cookie:
-        headers["Cookie"] = f"SID={cookie}"
+        headers["Cookie"] = cookie
     body = None
     if form is not None:
         body = urllib.parse.urlencode(form).encode("ascii")
@@ -322,7 +381,7 @@ class Client:
         self.deadline = (time.monotonic() + REQUEST_DEADLINE) if deadline is None else deadline
         self._creds_loaded = False
         self._creds = None
-        self._sid = ""
+        self._session = ""
 
     def _credentials(self):
         if not self._creds_loaded:
@@ -335,6 +394,8 @@ class Client:
         if creds is None:
             return False
         user, pw = creds
+        if login_was_refused(self.port):
+            raise ApiError("auth", WRONG_LOGIN)
         status, data, set_cookies = _http_call(
             self.port, "POST", "/api/v2/auth/login",
             form={"username": user, "password": pw},
@@ -342,27 +403,31 @@ class Client:
         )
         if status == 403:
             raise ApiError("auth", "qBittorrent blocked Web UI login (too many failed attempts).")
-        if status == 401:
-            raise ApiError("rejected")
-        if status != 200:
+        # qBittorrent 5.2 and later answer 204 or 401; older ones 200 with
+        # "Ok." or "Fails.".
+        if status == 401 or (status == 200 and data.strip() == b"Fails."):
+            note_refused_login(self.port)
+            raise ApiError("auth", WRONG_LOGIN)
+        if status not in (200, 204):
             raise ApiError("error", f"qBittorrent's Web UI answered HTTP {status} during login.")
-        if data.decode("utf-8", "replace").strip() != "Ok.":
-            raise ApiError("auth", "qBittorrent rejected the Web UI username or password in ~/.config/omarchy/qbittorrent.env.")
-        sid = _extract_sid(set_cookies)
-        if not sid:
+        if status == 200 and data.strip() != b"Ok.":
+            raise ApiError("error", "qBittorrent's Web UI did not answer the login properly.")
+        session = _extract_session(set_cookies)
+        if not session:
             raise ApiError("auth", "qBittorrent login succeeded without returning a session cookie.")
-        self._sid = sid
-        save_cached_sid(self.port, sid)
+        self._session = session
+        clear_refused_login(self.port)
+        save_cached_session(self.port, session)
         return True
 
     def _ensure_session(self):
         if self._credentials() is None:
             return False
-        if self._sid:
+        if self._session:
             return False
-        cached = load_cached_sid(self.port)
+        cached = load_cached_session(self.port)
         if cached:
-            self._sid = cached
+            self._session = cached
             return False
         return self._login()
 
@@ -370,19 +435,19 @@ class Client:
         just_logged_in = self._ensure_session()
         status, data, _ = _http_call(
             self.port, method, path, form=form, limit=limit,
-            cookie=self._sid, deadline=self.deadline,
+            cookie=self._session, deadline=self.deadline,
         )
         if status == 403 and self._credentials() is not None and not just_logged_in:
-            self._sid = ""
-            clear_cached_sid(self.port)
+            self._session = ""
+            clear_cached_session(self.port)
             self._login()
             status, data, _ = _http_call(
                 self.port, method, path, form=form, limit=limit,
-                cookie=self._sid, deadline=self.deadline,
+                cookie=self._session, deadline=self.deadline,
             )
         if status in (401, 403, 404):
             raise ApiError({403: "auth", 401: "rejected", 404: "missing"}[status])
-        if status != 200:
+        if status not in (200, 204):
             raise ApiError("error", f"qBittorrent's Web UI answered HTTP {status}.")
         return data
 

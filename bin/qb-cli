@@ -59,23 +59,23 @@ def main(argv: list[str]) -> int:
     if "--json" in rest:
         print(json.dumps(data, indent=2))
         return rc
+    # A closed qBittorrent is still an answer (ok), just not a reachable one.
+    online = bool(data.get("ok") and data.get("reachable"))
+    transfer = data.get("transfer") or {}
+    dl, ul = int(transfer.get("dl") or 0), int(transfer.get("up") or 0)
+    total = int((data.get("counts") or {}).get("total") or 0)
     if "--waybar" in rest:
-        if not data.get("ok"):
-            print(json.dumps({"text": "qB off", "tooltip": data.get("error", "qBittorrent offline"), "class": "offline"}))
+        if not online:
+            print(json.dumps({"text": "qB off", "tooltip": data.get("error") or "qBittorrent offline", "class": "offline"}))
             return 0
-        dl = int(data.get("dlSpeed") or data.get("dl") or 0)
-        ul = int(data.get("upSpeed") or data.get("up") or 0)
-        torrents = data.get("torrents") or []
-        text = f"DL {fmt_rate(dl)}" if dl > 0 else (f"UL {fmt_rate(ul)}" if ul > 0 else f"qB {len(torrents)}")
-        tip = f"Down: {fmt_rate(dl)} | Up: {fmt_rate(ul)}\nTorrents: {len(torrents)}"
+        text = f"DL {fmt_rate(dl)}" if dl > 0 else (f"UL {fmt_rate(ul)}" if ul > 0 else f"qB {total}")
+        tip = f"Down: {fmt_rate(dl)} | Up: {fmt_rate(ul)}\nTorrents: {total}"
         print(json.dumps({"text": text, "tooltip": tip, "class": "downloading" if dl > 0 else "idle"}, separators=(",", ":")))
         return 0
-    if not data.get("ok"):
-        print(f"qBittorrent offline: {data.get('error', 'not running on 127.0.0.1')}")
+    if not online:
+        print(f"qBittorrent offline: {data.get('error') or 'not running on 127.0.0.1'}")
         return 1
-    dl = int(data.get("dlSpeed") or data.get("dl") or 0)
-    ul = int(data.get("upSpeed") or data.get("up") or 0)
-    print(f"qBittorrent  Down: {fmt_rate(dl)}  Up: {fmt_rate(ul)}  Torrents: {len(data.get('torrents') or [])}")
+    print(f"qBittorrent  Down: {fmt_rate(dl)}  Up: {fmt_rate(ul)}  Torrents: {total}")
     return 0
 
 

@@ -81,6 +81,7 @@ class Fake:
         self.login_cookie = None
         self.login_calls = 0
         self.expire_on_path = set()
+        self.modern = False       # qBittorrent 5.2+: 204/401 on login, cookie QBT_SID_<port>
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -98,11 +99,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _cookie_name(self):
+        return f"QBT_SID_{self.server.server_address[1]}" if self.fake.modern else "SID"
+
     def _has_valid_sid(self):
+        prefix = self._cookie_name() + "="
         cookie = self.headers.get("Cookie", "")
         for part in cookie.split(";"):
             part = part.strip()
-            if part.startswith("SID=") and part[4:] in self.fake.valid_sids:
+            if part.startswith(prefix) and part[len(prefix):] in self.fake.valid_sids:
                 return True
         return False
 
@@ -127,9 +132,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 sid = f"sid-token-{fake.next_sid}"
                 fake.next_sid += 1
                 fake.valid_sids.add(sid)
-                cookie = fake.login_cookie if fake.login_cookie is not None else f"SID={sid}; HttpOnly; path=/; SameSite=Strict"
+                cookie = fake.login_cookie if fake.login_cookie is not None else f"{self._cookie_name()}={sid}; HttpOnly; path=/; SameSite=Strict"
                 extra = [("Set-Cookie", cookie)] if cookie else []
+                if fake.modern:
+                    return self.answer(204, b"", "text/plain", extra)
                 return self.answer(200, b"Ok.", "text/plain", extra)
+            if fake.modern:
+                return self.answer(401, b"Unauthorized", "text/plain")
             return self.answer(200, b"Fails.", "text/plain")
         if fake.require_auth:
             if path in fake.expire_on_path:
@@ -687,6 +696,74 @@ class Arguments(unittest.TestCase):
 
     def test_only_loopback(self):
         self.assertEqual(qbt.HOST, "127.0.0.1")
+
+class ModernAuth(BridgeCase):
+    """The login as qBittorrent 5.3.1 answers it."""
+
+    def setUp(self):
+        super().setUp()
+        self.fake.require_auth = True
+        self.fake.modern = True
+
+    def test_signs_in_and_reuses_the_session(self):
+        self.write_creds("QBT_USERNAME=admin\nQBT_PASSWORD=secret=pass\n")
+        for _ in range(2):
+            code, out = self.run_bridge("status")
+            self.assertEqual((code, out["reachable"], out["error"]), (0, True, ""))
+        self.assertEqual(self.fake.login_calls, 1)
+        self.assertEqual(self.fake.headers[-1].get("Cookie"), f"QBT_SID_{self.port}=sid-token-1")
+
+    def test_actions_and_reauth(self):
+        self.write_creds("QBT_USERNAME=admin\nQBT_PASSWORD=secret=pass\n")
+        self.assertTrue(self.run_bridge("stop", H2)[1]["ok"])
+        self.fake.valid_sids.clear()
+        self.assertTrue(self.run_bridge("listen-port", "45406")[1]["ok"])
+        self.assertEqual(self.fake.login_calls, 2)
+
+    def test_wrong_password_is_named_and_sent_only_once(self):
+        # Five failures get the address banned for an hour, and the panel
+        # asks for the status every few seconds.
+        env = self.write_creds("QBT_USERNAME=admin\nQBT_PASSWORD=typo\n")
+        for _ in range(6):
+            _code, out = self.run_bridge("status")
+            self.assertEqual(out["problem"], "auth")
+            self.assertIn("username or password", out["error"])
+        self.assertFalse(self.run_bridge("reannounce")[1]["ok"])
+        self.assertEqual(self.fake.login_calls, 1)
+        # Saving the file again is what tries again.
+        env.write_text("QBT_USERNAME=admin\nQBT_PASSWORD=secret=pass\n", encoding="utf-8")
+        _code, out = self.run_bridge("status")
+        self.assertTrue(out["reachable"], out)
+        self.assertEqual(self.fake.login_calls, 2)
+
+    def test_old_refusal_is_forgotten_after_a_good_login(self):
+        self.write_creds("QBT_USERNAME=admin\nQBT_PASSWORD=typo\n")
+        self.run_bridge("status")
+        self.write_creds("QBT_USERNAME=admin\nQBT_PASSWORD=secret=pass\n")
+        self.assertTrue(self.run_bridge("status")[1]["reachable"])
+        self.assertFalse((self.run_dir / "auxxed.qbittorrent" / f"refused-{self.port}").exists())
+
+class Cli(BridgeCase):
+    """bin/qb-cli, the helper for other bars."""
+
+    def cli(self, *args):
+        argv = [sys.executable, "-I", str(ROOT / "bin" / "qb-cli"), "--webui-port", str(self.port)] + list(args)
+        proc = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env(), timeout=30, check=False)
+        return proc.returncode, proc.stdout.decode()
+
+    def test_speeds_and_count(self):
+        code, out = self.cli()
+        self.assertEqual((code, out.strip()), (0, "qBittorrent  Down: 3.1M/s  Up: 40.0K/s  Torrents: 5"))
+        bar = json.loads(self.cli("--waybar")[1])
+        self.assertEqual((bar["text"], bar["class"]), ("DL 3.1M/s", "downloading"))
+
+    def test_a_web_ui_that_does_not_answer_is_offline(self):
+        self.fake.status["/api/v2/transfer/info"] = 500
+        code, out = self.cli()
+        self.assertEqual(code, 1)
+        self.assertTrue(out.startswith("qBittorrent offline:"), out)
+        bar = json.loads(self.cli("--waybar")[1])
+        self.assertEqual((bar["text"], bar["class"]), ("qB off", "offline"))
 
 
 if __name__ == "__main__":
